@@ -1,0 +1,11 @@
+{
+    "sqltools.connections": [
+        {
+            "previewLimit": 50,
+            "driver": "SQLite",
+            "database": "${workspaceFolder:douyinLiveSpider}/douyin_live.db",
+            "name": "zhibo"
+        }
+    ],
+    "sqltools.useNodeRuntime": true
+}
