@@ -1,4 +1,3 @@
-<<<<<<< HEAD
 # 抖音网页版数据采集
 
 这是一个抖音直播分析软件，可以监控直播数据并查看观众信息，支持百万级的观众并发。
@@ -55,7 +54,3 @@ This is a Douyin live stream analysis software that can monitor live stream data
 
 如果这个项目对你有帮助，可以请我喝杯咖啡。
 <img src="img/alipay.jpg" alt="支付宝收款码" width="400">
-=======
-# douyinLiveSpider
-This is a Douyin live stream analysis software that can monitor live stream data and view audience information, supporting millions of concurrent viewers.
->>>>>>> c238af8d9c375e2cb47ecf926b4b95cfe52094f0
