@@ -80,6 +80,8 @@ jobs:
           ICON: ${{ matrix.icon }}
         run: |
           set -euo pipefail
+          # --runtime-hook：Windows 上修正 stdio 编码（PyInstaller isolated 配置忽略 PYTHONUTF8），
+          #   避免产物被重定向运行时因 print 中文抛 UnicodeEncodeError 而启动失败。
           # --exclude-module pkg_resources：PyInstaller 的 pyi_rth_pkgres 运行钩子会无条件 import pkg_resources，
           # 而 setuptools 带进来的 jaraco.context 依赖顶层 backports 包；Linux 上该链被收集后产物启动即
           # ModuleNotFoundError: No module named 'backports'。GUI 应用运行期不需要 setuptools，直接从包体剔除。
@@ -91,6 +93,7 @@ jobs:
             --add-data "sign.js${SEP}." \
             --collect-all py_mini_racer \
             --exclude-module pkg_resources \
+            --runtime-hook .github/pyinstaller/rthook_windows_stdio.py \
             main.py
 
       - name: Resolve built binary
@@ -155,6 +158,13 @@ jobs:
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             QT_MODULES=$(powershell -NoProfile -Command "(Get-Process -Name liveget -ErrorAction SilentlyContinue).Modules.ModuleName | Where-Object { \$_ -like 'Qt6*' -or \$_ -like 'python3*' }" 2>/dev/null | tr -d '\r' | sort -u)
             echo "smoke: windows loaded modules -> $(echo "$QT_MODULES" | tr '\n' ' ')"
+            # 离屏 Qt 不会创建原生窗口；若出现非空 MainWindowTitle，多半是 PyInstaller 的错误对话框（假存活）
+            WIN_TITLE=$(powershell -NoProfile -Command "(Get-Process -Name liveget -ErrorAction SilentlyContinue).MainWindowTitle" 2>/dev/null | tr -d '\r' | head -1)
+            echo "smoke: windows main window title -> '${WIN_TITLE}'"
+            if [ -n "${WIN_TITLE}" ]; then
+              echo "::error::Windows 上产物弹出了窗口/对话框（'${WIN_TITLE}'），疑似启动失败的错误弹窗"
+              SMOKE_WIN_TITLE_FAIL=1
+            fi
           fi
 
           kill "$WRAPPER" 2>/dev/null
@@ -174,6 +184,9 @@ jobs:
           echo "===== end smoke log (size $(wc -c <"$LOG") bytes) ====="
 
           FAIL=0
+          if [ "${SMOKE_WIN_TITLE_FAIL:-0}" = "1" ]; then
+            FAIL=1
+          fi
           if [ "$ALIVE" != "1" ]; then
             echo "::error::产物在 20 秒内退出（exit_code=$RC），说明启动即崩溃"
             FAIL=1
