@@ -1,0 +1,163 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            sep: ':'
+            icon: ./logo/icon.png
+          - os: macos-latest
+            sep: ':'
+            icon: ./logo/icon.icns
+          - os: windows-latest
+            sep: ';'
+            icon: ./logo/icon.ico
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install dependencies
+        shell: bash
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+
+      - name: Resolve artifact name
+        id: meta
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${{ matrix.os }}" in
+            macos-latest)
+              ASSET="liveget-macos-$(uname -m)"
+              ;;
+            windows-latest)
+              ASSET="liveget-windows-x64"
+              ;;
+            *)
+              ASSET="liveget-linux-x86_64"
+              ;;
+          esac
+          echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
+          echo "artifact base name: ${ASSET}"
+
+      - name: Build with PyInstaller
+        shell: bash
+        env:
+          SEP: ${{ matrix.sep }}
+          ICON: ${{ matrix.icon }}
+        run: |
+          set -euo pipefail
+          python -m PyInstaller \
+            --noconfirm --clean --onefile --windowed \
+            --name liveget \
+            --icon "${ICON}" \
+            --add-data "logo${SEP}logo" \
+            --add-data "sign.js${SEP}." \
+            --collect-all py_mini_racer \
+            main.py
+
+      - name: Package artifact and checksum
+        shell: bash
+        env:
+          ASSET: ${{ steps.meta.outputs.asset }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/package
+          if [ -f "dist/liveget.exe" ]; then
+            cp "dist/liveget.exe" "dist/package/liveget.exe"
+          elif [ -f "dist/liveget" ]; then
+            cp "dist/liveget" "dist/package/liveget"
+          elif [ -f "dist/liveget.app/Contents/MacOS/liveget" ]; then
+            cp "dist/liveget.app/Contents/MacOS/liveget" "dist/package/liveget"
+          else
+            echo "::error::not found PyInstaller output under dist/"
+            ls -R dist || true
+            exit 1
+          fi
+          cd dist/package
+          python - <<'PY'
+          import hashlib, os, zipfile
+
+          asset = os.environ["ASSET"]
+          binary = "liveget.exe" if os.path.exists("liveget.exe") else "liveget"
+          zip_name = asset + ".zip"
+          with zipfile.ZipFile(zip_name, "w", zipfile.ZIP_DEFLATED) as zf:
+              zf.write(binary, binary)
+          digest = hashlib.sha256(open(zip_name, "rb").read()).hexdigest()
+          with open("SHA256SUMS-" + asset, "w", encoding="utf-8") as fh:
+              fh.write("%s  %s\n" % (digest, zip_name))
+          print("built:", zip_name, os.path.getsize(zip_name), "bytes")
+          print(digest, zip_name)
+          PY
+          ls -l
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.meta.outputs.asset }}
+          path: |
+            dist/package/*.zip
+            dist/package/SHA256SUMS-*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Build combined SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum *.zip > SHA256SUMS
+          sort -k 2 SHA256SUMS -o SHA256SUMS
+          cat SHA256SUMS
+          ls -l
+
+      - name: Create GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            --repo "${{ github.repository }}" \
+            --title "LiveGet ${TAG}" \
+            --generate-notes \
+            artifacts/*.zip artifacts/SHA256SUMS
