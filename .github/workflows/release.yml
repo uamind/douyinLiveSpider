@@ -136,7 +136,6 @@ jobs:
           export QT_LOGGING_RULES='qt.qpa.*=true'
           export QT_DEBUG_PLUGINS=1
           export QT_ASSUME_STDERR_HAS_CONSOLE=1
-          export QT_LOGGING_TO_CONSOLE=1
           # 应用启动时 main.py 会 print 中文；在 Windows 上若 stdio 落在 legacy code page 会抛
           # UnicodeEncodeError（那是冒烟装置的环境问题，真实 --windowed 运行没有 stdio），故强制 UTF-8。
           export PYTHONUTF8=1
