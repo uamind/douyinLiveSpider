@@ -80,6 +80,9 @@ jobs:
           ICON: ${{ matrix.icon }}
         run: |
           set -euo pipefail
+          # --exclude-module pkg_resources：PyInstaller 的 pyi_rth_pkgres 运行钩子会无条件 import pkg_resources，
+          # 而 setuptools 带进来的 jaraco.context 依赖顶层 backports 包；Linux 上该链被收集后产物启动即
+          # ModuleNotFoundError: No module named 'backports'。GUI 应用运行期不需要 setuptools，直接从包体剔除。
           python -m PyInstaller \
             --noconfirm --clean --onefile --windowed \
             --name liveget \
@@ -87,6 +90,7 @@ jobs:
             --add-data "logo${SEP}logo" \
             --add-data "sign.js${SEP}." \
             --collect-all py_mini_racer \
+            --exclude-module pkg_resources \
             main.py
 
       - name: Resolve built binary
@@ -110,7 +114,10 @@ jobs:
           echo "resolved binary: $BIN"
           ls -l "$BIN"
 
-      # 硬门禁：真的启动打包产物。立即退出=启动崩溃；20 秒仍存活=Qt 起来了并进入事件循环。
+      # 硬门禁：真实启动打包产物。
+      #   1) 20 秒后进程仍存活（子 shell 写退出码文件，避免僵尸进程被误判为存活）
+      #   2) 日志里没有 Traceback / ModuleNotFoundError / ImportError / Failed to execute script
+      #   3) 日志里出现 Qt 平台插件初始化证据（Windows 的 stdio 若不可用，退化为“进程内已加载 Qt6 模块”）
       - name: Startup smoke test (hard gate)
         shell: bash
         env:
@@ -119,33 +126,38 @@ jobs:
           set +e
           set -uo pipefail
           LOG="$PWD/smoke-run.log"
+          RC_FILE="$PWD/smoke-exit-code.txt"
           : > "$LOG"
+          rm -f "$RC_FILE"
           export QT_QPA_PLATFORM=offscreen
           export QT_LOGGING_RULES='qt.qpa.*=true'
           export QT_DEBUG_PLUGINS=1
           export QT_ASSUME_STDERR_HAS_CONSOLE=1
           export QT_LOGGING_TO_CONSOLE=1
-          echo "smoke: launching $BIN with QT_QPA_PLATFORM=$QT_QPA_PLATFORM"
-          "$BIN" >"$LOG" 2>&1 &
-          PID=$!
-          echo "smoke: pid=$PID"
+          # 应用启动时 main.py 会 print 中文；在 Windows 上若 stdio 落在 legacy code page 会抛
+          # UnicodeEncodeError（那是冒烟装置的环境问题，真实 --windowed 运行没有 stdio），故强制 UTF-8。
+          export PYTHONUTF8=1
+          export PYTHONIOENCODING=utf-8
+          echo "smoke: launching $BIN (QT_QPA_PLATFORM=$QT_QPA_PLATFORM)"
+          ( "$BIN" >"$LOG" 2>&1; echo $? >"$RC_FILE" ) &
+          WRAPPER=$!
           sleep 20
 
-          ALIVE=0
-          kill -0 "$PID" 2>/dev/null && ALIVE=1
-          echo "smoke: alive_after_20s=$ALIVE"
+          ALIVE=1
+          RC="n/a"
+          if [ -s "$RC_FILE" ]; then
+            ALIVE=0
+            RC=$(tr -d '\r\n' <"$RC_FILE")
+          fi
+          echo "smoke: alive_after_20s=$ALIVE exit_code=$RC"
 
-          # Windows 的 --windowed 产物可能拿不到 stdio，额外用“进程里已加载 Qt 模块”作为证据
           QT_MODULES=""
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             QT_MODULES=$(powershell -NoProfile -Command "(Get-Process -Name liveget -ErrorAction SilentlyContinue).Modules.ModuleName | Where-Object { \$_ -like 'Qt6*' -or \$_ -like 'python3*' }" 2>/dev/null | tr -d '\r' | sort -u)
             echo "smoke: windows loaded modules -> $(echo "$QT_MODULES" | tr '\n' ' ')"
           fi
 
-          # 清理：onefile 模式下真正的进程是 bootloader 的子进程，按可执行路径兜底清理
-          kill "$PID" 2>/dev/null
-          sleep 3
-          kill -9 "$PID" 2>/dev/null
+          kill "$WRAPPER" 2>/dev/null
           if [ "${RUNNER_OS:-}" = "Windows" ]; then
             taskkill //F //IM "$(basename "$BIN")" //T >/dev/null 2>&1
           else
@@ -153,16 +165,17 @@ jobs:
             sleep 1
             pkill -9 -f "$BIN" >/dev/null 2>&1
           fi
-          pkill -9 -f "liveget" >/dev/null 2>&1 || true
+          sleep 1
 
-          echo '===== smoke log (tail 60) ====='
-          tail -60 "$LOG"
-          echo '===== end smoke log ====='
-          echo "smoke: log size $(wc -c <"$LOG") bytes"
+          echo '===== smoke log: head 25 ====='
+          head -25 "$LOG"
+          echo '===== smoke log: tail 40 ====='
+          tail -40 "$LOG"
+          echo "===== end smoke log (size $(wc -c <"$LOG") bytes) ====="
 
           FAIL=0
           if [ "$ALIVE" != "1" ]; then
-            echo "::error::产物在启动后 20 秒内退出，说明启动即崩溃（rc 见上）"
+            echo "::error::产物在 20 秒内退出（exit_code=$RC），说明启动即崩溃"
             FAIL=1
           fi
           for pat in 'Traceback (most recent call last)' 'ModuleNotFoundError' 'ImportError' 'Failed to execute script' 'no Qt platform plugin could be initialized' 'Failed to start because' 'Could not load the Qt platform plugin'; do
@@ -173,7 +186,7 @@ jobs:
           done
 
           if grep -a -E 'qt\.qpa|propagateSizeHints|qoffscreen|platform plugin|QStandardPaths' "$LOG" >/dev/null 2>&1; then
-            echo "smoke: Qt 平台插件初始化标记已出现在日志中"
+            echo "smoke: 日志中出现 Qt 平台插件初始化标记"
           elif echo "$QT_MODULES" | grep -q 'Qt6'; then
             echo "smoke: stdio 不可用，改用“进程内已加载 Qt 模块”作为 Qt 初始化证据"
           else
